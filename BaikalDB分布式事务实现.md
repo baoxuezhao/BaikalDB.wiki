@@ -26,7 +26,15 @@ BaikalDB支持的事务相关gflags如下：
 ## 查询计划
 
 ### 单语句事务的执行计划
+根据用户对一致性和性能的权衡，单DML语句可以开启或者关闭两阶段提交（2PC）功能。在2PC开启时，生成的查询计划如下图所示：
 
+![image](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/single_stmt.png)
+
+其中PacketNode, CommitNode和所有的FetchNode均在baikaldb端执行，FetchNode的child在BaikalStore端执行。具体流程如下：
+1. CommitNode首先调用FetchNode1, 为了减少baikaldb和baikalStore之间的网络交互次数，FetchNode1并不会将StoreBegin（对应seq_id=1）立即发送到对应的baikalStore端并执行，而是缓存在baikaldb的当前mysql会话（NetworkSocket）中。
+2. CommitNode调用FetchNode2, FetchNode2将StoreDML（对应seq_id=2）缓存到当前会话中。
+3. CommitNode调用FetchNode3, FetchNode3将StoreBegin，StoreDML和StorePrepare打包，根据DML操作对应的keys（或key的范围）路由信息，将打包请求通过rpc发送到BaikalStore端对应的Region上，按照seq_id的顺序依次执行Begin，DML和Prepare命令。在Region上，这三个命令也被打包在一条RAFT指令中执行。
+4. 如果FetchNode3返回成功，即所有的Region上均执行成功，CommitNode调用FetchNode4，进而调用StoreCommit节点，在DML操作影响的所有region上执行本地Commit操作。
 
 ### 多语句事务的执行计划
 
