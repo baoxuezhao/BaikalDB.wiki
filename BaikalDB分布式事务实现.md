@@ -24,6 +24,13 @@ BaikalDB支持的事务相关gflags如下：
 对于单DML语句，可以通过在SQL前添加/\*{"enable_2pc":true}\*/ 或 /\*{"enable_2pc":false}\*/ 注释来强制打开/关闭两阶段提交。如果不加注释，则使用default_2pc gflag的默认设置。
 
 ## 查询计划
+### 查询计划的生成逻辑
+
+事务控制命令（Begin，Commit，Rollback）生成逻辑查询计划的代码在文件`src/new_logical_plan/transaction_planner.cpp`中，自动提交命令（set autocommit=0/1）生成逻辑查询计划的代码在文件`src/new_logical_plan/setkv_planner.cpp`的set_autocommit函数中。
+
+对于单条DML语句的隐式事务，如果开启两阶段提交功能，则会通过LogicalPlanner::set_dml_txn_state（`src/new_logical_plan/logical_planner.cpp`）函数获取事务id，并设置事务状态。
+
+逻辑查询计划生成后，会生成相应的物理查询计划，在该阶段对事务相关的逻辑查询计划树进行变幻，分别构造出在BaikalStore和BaikalDB端执行的计划节点，并在两部分中间插入FetchNode节点来处理两个服务之间的网络交互。
 
 ### 单语句事务的执行计划
 根据用户对一致性和性能的权衡，单DML语句可以开启或者关闭两阶段提交（2PC）功能。在2PC开启时，生成的查询计划如下图所示：
