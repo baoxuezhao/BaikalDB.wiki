@@ -49,10 +49,13 @@ BaikalDB支持的事务相关gflags如下：
 
 上图展示了一个多语句事务的执行计划，每条用户语句（事务控制语句/DML语句/SELECT查询语句）对应一个执行计划树。每条语句的seq_id递增（Commit语句占用两个seq_id，因为内部会拆分成Prepare和Commit两条命令）。
 每个BaikalDB与Client的连接实例（NetworkSocket对象）上，保存了以下与事务相关的数据：
-* 事务ID（txn_id）
-* 当前执行的命令在事务内部的序列号（seq_id）
-* 自动提交状态（autocommit）
-* BaikalDB全局唯一的实例ID（server_instance_id）
+* **事务ID（txn_id）**。事务ID由两部分组成，BaikalDB全局唯一的实例ID（server_instance_id，占用3 bytes，由BaikalMeta统一分配）和BaikalDB实例内部ID（5 bytes，实例内部全局唯一且递增）。
+* **事务内部序列ID（seq_id）**。当前命令在事务内部的序列号，在事务内由1开始连续递增。
+* **自动提交状态（autocommit）**。
+* **BaikalDB实例ID（server_instance_id）**。
+* **待回滚的命令ID（need_rollback_seq）**。在“带保存点的局部回滚实现”一节将详细介绍。
+* **事务所有命令集合（cache_plans）**。缓存了事务中的所有命令的执行计划，用于在事务执行过程中发生Region分裂或RAFT切主时进行重试。
+* **事务修改的所有Region信息（region_infos）**。缓存了事务中所有DML命令修改的Region的元信息，用作事务控制命令（BEGIN, PREPARE, COMMIT/ROLLBACK）的路由信息。
 
 ## 查询执行
 ### BaikalDB端
