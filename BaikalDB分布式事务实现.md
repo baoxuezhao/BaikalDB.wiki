@@ -49,10 +49,10 @@ BaikalDB支持的事务相关gflags如下：
 
 上图展示了一个多语句事务的执行计划，每条用户语句（事务控制语句/DML语句/SELECT查询语句）对应一个执行计划树。每条语句的seq_id递增（Commit语句占用两个seq_id，因为内部会拆分成Prepare和Commit两条命令）。
 每个BaikalDB与Client的连接实例（NetworkSocket对象）上，保存了以下与事务相关的数据：
-* **事务ID（txn_id）**。事务ID由两部分组成，BaikalDB全局唯一的实例ID（server_instance_id，占用3 bytes，由BaikalMeta统一分配）和BaikalDB实例内部ID（5 bytes，实例内部全局唯一且递增）。
+* **事务ID（txn_id）**。事务ID由两部分组成，BaikalDB全局唯一的实例ID（下文中的server_instance_id，占用3 bytes）和BaikalDB实例内部ID（5 bytes，实例内部全局唯一且递增）。
 * **事务内部序列ID（seq_id）**。当前命令在事务内部的序列号，在事务内由1开始连续递增。
-* **自动提交状态（autocommit）**。
-* **BaikalDB实例ID（server_instance_id）**。
+* **自动提交状态（autocommit）**。记录用户发送SET AUTOCOMMIT=0/1命令对自动提交状态的修改。
+* **BaikalDB实例ID（server_instance_id）**。BaikalDB全局唯一的实例ID（占用3 bytes，由BaikalMeta统一分配）。
 * **待回滚的命令ID（need_rollback_seq）**。在“带保存点的局部回滚实现”一节将详细介绍。
 * **事务所有命令集合（cache_plans）**。缓存了事务中的所有命令的执行计划，用于在事务执行过程中发生Region分裂或RAFT切主时进行重试。
 * **事务修改的所有Region信息（region_infos）**。缓存了事务中所有DML命令修改的Region的元信息，用作事务控制命令（BEGIN, PREPARE, COMMIT/ROLLBACK）的路由信息。
@@ -60,5 +60,21 @@ BaikalDB支持的事务相关gflags如下：
 ## 查询执行
 ### BaikalDB端
 
+#### 事务命令的缓存和重试机制
+
+BaikalDB的连接实例上缓存了当前事务的所有已执行命令的执行计划（包括跳过执行直接做缓存的命令，如BEGIN命令和隐式单语句事务中的DML命令）。这些命令按照seq_id的顺序，保存在NetworkSocket.cache_plans结构中。缓存执行计划的作用包括两方面：一是减少BaikalDB和BaikalStore模块在两阶段提交过程中的rpc交互次数，进而降低事务的响应延迟；二是在Region分裂或RAFT切主（Leadership Transfer）时，新Region或者新Leader上需要从头开始执行事务命令，有了执行计划的缓存可以在这两种情况下快速重试。
+
+在[单语句事务的执行计划](https://github.com/baoxuezhao/BaikalDB/wiki/BaikalDB%E5%88%86%E5%B8%83%E5%BC%8F%E4%BA%8B%E5%8A%A1%E5%AE%9E%E7%8E%B0#%E5%8D%95%E8%AF%AD%E5%8F%A5%E4%BA%8B%E5%8A%A1%E7%9A%84%E6%89%A7%E8%A1%8C%E8%AE%A1%E5%88%92)流程的1-2步中，我们提到BEGIN和DML语句都都跳过在Store上的执行，直接缓存在BaikalDB的连接上并返回，然后和第3步的PREPARE命令一起打包发送给BaikalStore去执行，即是利用了上述提到缓存作用一。
+而在多语句事务中，用户输入BEGIN命令（seq_id=1）也是跳过在BaikalStore上的执行而缓存后立即返回成功。对于seq_id=2的DML或SELECT命令，FetchNode将
+
+#### 异常处理和恢复
+
+#### 单Region场景下两阶段提交的优化
+
 ### BaikalStore端
 
+#### RAFT切主
+
+#### Region分裂
+
+#### 
