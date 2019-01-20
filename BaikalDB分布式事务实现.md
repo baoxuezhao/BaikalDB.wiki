@@ -47,7 +47,12 @@ BaikalDB支持的事务相关gflags如下：
 多语句事务是由BEGIN （或SET AUTOCOMMIT=0） ... COMMIT/ROLLBACK（SET AUTOCOMMIT=1）及其中间包围的若干条连续查询或修改语句组成的。
 ![image](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/multi_stmt_plan.png)
 
-上图展示了一个多语句事务的执行计划，每条用户语句（事务控制语句/DML语句/SELECT查询语句）对应一个执行计划树。
+上图展示了一个多语句事务的执行计划，每条用户语句（事务控制语句/DML语句/SELECT查询语句）对应一个执行计划树。每条语句的seq_id递增（Commit语句占用两个seq_id，因为内部会拆分成Prepare和Commit两条命令）。
+每个BaikalDB与Client的连接实例（NetworkSocket对象）上，保存了以下与事务相关的数据：
+* 事务ID（txn_id）
+* 当前执行的命令在事务内部的序列号（seq_id）
+* 自动提交状态（autocommit）
+* BaikalDB全局唯一的实例ID（server_instance_id）
 
 ## 查询执行
 ### BaikalDB端
