@@ -35,7 +35,7 @@ BaikalDB支持的事务相关gflags如下：
 ### 单语句事务的执行计划
 根据用户对一致性和性能的权衡，单DML语句可以开启或者关闭两阶段提交（2PC）功能。在2PC开启时，生成的查询计划如下图所示：
 
-![image](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/single_stmt.png)
+![单语句事务的执行计划](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/single_stmt.png)
 
 其中PacketNode, CommitNode和所有的FetchNode均在baikaldb端执行，FetchNode的child在BaikalStore端执行。具体流程如下：
 1. CommitNode首先调用FetchNode1, 为了减少baikaldb和baikalStore之间的网络交互次数，FetchNode1并不会将StoreBegin（对应seq_id=1）立即发送到对应的baikalStore端并执行，而是缓存在baikaldb的当前mysql会话（NetworkSocket）中。
@@ -45,7 +45,7 @@ BaikalDB支持的事务相关gflags如下：
 
 ### 多语句事务的执行计划
 多语句事务是由BEGIN （或SET AUTOCOMMIT=0） ... COMMIT/ROLLBACK（SET AUTOCOMMIT=1）及其中间包围的若干条连续查询或修改语句组成的。
-![image](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/multi_stmt_plan.png)
+![多语句事务的执行计划](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/multi_stmt_plan.png)
 
 上图展示了一个多语句事务的执行计划，每条用户语句（事务控制语句/DML语句/SELECT查询语句）对应一个执行计划树。每条语句的seq_id递增（Commit语句占用两个seq_id，因为内部会拆分成Prepare和Commit两条命令）。
 每个BaikalDB与Client的连接实例（NetworkSocket对象）上，保存了以下与事务相关的数据：
@@ -65,9 +65,15 @@ BaikalDB支持的事务相关gflags如下：
 BaikalDB的连接实例上缓存了当前事务的所有已执行命令的执行计划（包括跳过执行直接做缓存的命令，如BEGIN命令和隐式单语句事务中的DML命令）。这些命令按照seq_id的顺序，保存在NetworkSocket.cache_plans结构中。缓存执行计划的作用包括两方面：一是减少BaikalDB和BaikalStore模块在两阶段提交过程中的rpc交互次数，进而降低事务的响应延迟；二是在Region分裂或RAFT切主（Leadership Transfer）时，新Region或者新Leader上需要从头开始执行事务命令，有了执行计划的缓存可以在这两种情况下快速重试。
 
 在[单语句事务的执行计划](https://github.com/baoxuezhao/BaikalDB/wiki/BaikalDB%E5%88%86%E5%B8%83%E5%BC%8F%E4%BA%8B%E5%8A%A1%E5%AE%9E%E7%8E%B0#%E5%8D%95%E8%AF%AD%E5%8F%A5%E4%BA%8B%E5%8A%A1%E7%9A%84%E6%89%A7%E8%A1%8C%E8%AE%A1%E5%88%92)流程的1-2步中，我们提到BEGIN和DML语句都都跳过在Store上的执行，直接缓存在BaikalDB的连接上并返回，然后和第3步的PREPARE命令一起打包发送给BaikalStore去执行，即是利用了上述提到缓存作用一。
-而在多语句事务中，用户输入BEGIN命令（seq_id=1）也是跳过在BaikalStore上的执行而缓存后立即返回成功。对于seq_id=2的DML或SELECT命令，FetchNode将
+
+而在多语句事务中，用户输入BEGIN命令（seq_id=1）也是跳过在BaikalStore上的执行而缓存后立即返回成功。对于seq_id=2的DML或SELECT命令，FetchNode将缓存的BEGIN命令和当前的DML/SELECT命令一起打包发送到BaikalStore执行，因为client需要在事务提交前看到DML/SELECT操作的执行的结果。后续命令（seq_id>=3）执行时在正常情况无需再发送缓存命令，除非BaikalStore因为某些原因导致前面的事务命令缺失，返回TXN_FOLLOW_UP错误码和last_seq_id，表明目标Region上已经执行到了last_seq_id命令，仍缺少last_seq_id+1...seq_id-1区间的命令，BaikalDB需要补发该区间的缓存命令进行重试。
+
+下图展示了BaikalDB向BaikalStore发送事务命令时因为Store端命令的缺失导致重试的流程：
+
+![事务请求重试](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/txn_follow_up.png)
 
 #### 异常处理和恢复
+
 
 #### 单Region场景下两阶段提交的优化
 
