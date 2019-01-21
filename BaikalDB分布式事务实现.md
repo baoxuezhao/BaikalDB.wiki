@@ -77,13 +77,17 @@ BaikalDB的连接实例上缓存了当前事务的所有已执行命令的执行
 
 **BaikalDB实例Crash** 根据事务处理的阶段分为几种情况讨论：
 * 实例在事务Prepare之前Crash。此时事务已经在Region上开启，但Prepare尚未执行，BaikalStore的事务管理器的GC线程会将空闲超过一定时间的未Prepare的事务回滚。
-* 实例在事务Prepare之后，Commit之前Crash。BaikalDB在Prepare成功之后，先在本地写入一条CommitLog（Log路径由recovery_db_path选项控制）
+* 实例在事务Prepare之后，Commit执行过程中Crash。BaikalDB在Prepare成功之后，先在本地写入一条CommitLog记录（记录内包含了Commit命令的执行计划，Log路径由recovery_db_path选项控制，代码参考`TransactionNode::add_commit_log_entry`函数），然后再向Store发送StoreCommit命令，StoreCommit在所有Region上执行成功后删除CommitLog记录。如果在Commit执行过程中BaikalDB Crash，则CommitLog记录不会被删除，而BaikalDB实例重启后，首先读取CommitLog并执行每条记录的Commit操作。如果在事务对应的CommitLog记录写入前BaikalDB Crash，则不会出现部分Region提交成功的情况，数据一致性能够得到保证。
 
 #### 单Region场景下两阶段提交的优化
+如果一个事务中的DML操作仅仅影响了单个Region，则可以将两阶段提交优化为一阶段提交，从而减少一次BaikalDB和BaikalStore之间的网络交互。
+此时BaikalDB只需要发送Prepare命令，无需发送StoreCommit命令，BaikalStore判断请求中的optimize_1pc状态如果为true, 则直接在Prepare阶段执行Commit操作。如果此时发生Region分裂需要重试，则BaikalDB会将optimize_1pc置为false，并给新老Region重发请求。
 
 ### BaikalStore端
 
+
 #### RAFT切主
+
 
 #### Region分裂
 
