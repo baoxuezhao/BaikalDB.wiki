@@ -68,12 +68,16 @@ BaikalDB的连接实例上缓存了当前事务的所有已执行命令的执行
 
 而在多语句事务中，用户输入BEGIN命令（seq_id=1）也是跳过在BaikalStore上的执行而缓存后立即返回成功。对于seq_id=2的DML或SELECT命令，FetchNode将缓存的BEGIN命令和当前的DML/SELECT命令一起打包发送到BaikalStore执行，因为client需要在事务提交前看到DML/SELECT操作的执行的结果。后续命令（seq_id>=3）执行时在正常情况无需再发送缓存命令，除非BaikalStore因为某些原因导致前面的事务命令缺失，返回TXN_FOLLOW_UP错误码和last_seq_id，表明目标Region上已经执行到了last_seq_id命令，仍缺少last_seq_id+1...seq_id-1区间的命令，BaikalDB需要补发该区间的缓存命令进行重试。
 
-下图展示了BaikalDB向BaikalStore发送事务命令时因为Store端命令的缺失导致重试的流程：
+下图展示了BaikalDB向BaikalStore发送事务命令时因为BaikalStore端前序命令的缺失导致重试的流程：
 
 ![事务请求重试](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/txn_follow_up.png)
 
 #### 异常处理和恢复
+**BaikalDB与Client的连接超时** BaikalDB和Client之间的连接在超过connect_idle_timeout_s秒空闲后，会超时断开，此时如果连接上事务尚未提交，BaikalDB会向BaikalStore发送Rollback命令来回滚事务在Region上的修改操作。
 
+**BaikalDB实例Crash** 根据事务处理的阶段分为几种情况讨论：
+* 实例在事务Prepare之前Crash。此时事务已经在Region上开启，但Prepare尚未执行，BaikalStore的事务管理器的GC线程会将空闲超过一定时间的未Prepare的事务回滚。
+* 实例在事务Prepare之后，Commit之前Crash。BaikalDB在Prepare成功之后，先在本地写入一条CommitLog（Log路径由recovery_db_path选项控制）
 
 #### 单Region场景下两阶段提交的优化
 
