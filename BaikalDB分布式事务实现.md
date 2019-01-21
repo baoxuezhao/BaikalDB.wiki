@@ -90,14 +90,27 @@ BaikalStore的每个Region包含一个TransactionPool实例，用于存放和管
 
 ![RAFT LOG中事务交叉执行导致死锁](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/raft_txn_deadlock.png)
 
-BaikalStore依赖RAFT的串行化机制和RocksDB TransactionDB内部的锁处理机制来进行锁冲突的判断和解决。针对上述死锁问题，提出将每条事务的DML操作打包在一个RAFT LOG中执行。每个事务仅提交两条RAFT LOG：第一条包含BEGIN...PREPARE的命令集合；第二条包含COMMIT命令。Prepare之前的命令首先在Leader上执行并缓存，确保无锁冲突，待收到BaikalDB发来的Prepare命令后，将缓存的所有命令打包提交到RAFT状态机。当RAFT LOG中的指令在Leader上执行时，同样利用了seq_id的特性保证按序执行，不重不丢。最后COMMIT命令作为一条单独的RAFT LOG来执行。
+BaikalStore依赖RAFT的串行化机制和RocksDB TransactionDB内部的锁处理机制来进行锁冲突的检测和解决。针对上述死锁问题，提出将每条事务的DML操作打包在一个RAFT LOG中执行。每个事务仅提交两条RAFT LOG：第一条包含BEGIN...PREPARE的命令集合；第二条包含COMMIT命令。Prepare之前的命令首先在Leader上执行并缓存，确保无锁冲突，待收到BaikalDB发来的Prepare命令后，将缓存的所有命令打包提交到RAFT状态机。当RAFT LOG中的指令在Leader上执行时，同样利用了seq_id的特性保证按序执行，不重不丢。最后COMMIT命令作为一条单独的RAFT LOG来执行。整个流程如下图所示。
+
+![执行方案](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/raft_2pc.png)
 
 #### RAFT切主
 
-当RAFT发生Leadership Transfer时，如果此时事务已经执行了Prepare命令，则无需特殊处理。否则需要将Old Leader上的事务回滚，并在收到BaikalDB发送的下一条事务命令时，在New Leader上利用BaikalDB的重试机制补发缺失的命令，从头开始执行事务。
+当RAFT发生Leadership Transfer时，如果此时事务已经执行了Prepare命令，则无需特殊处理。否则需要将Old Leader上的事务回滚（代码参考`Region::on_leader_stop`函数），并在收到BaikalDB发送的下一条事务命令时，在New Leader上利用BaikalDB的重试机制补发缺失的命令，从头开始执行事务。
 
 #### Region分裂
 
+为了保证Region分裂时数据的完整性，需要在数据复制阶段，将已经Prepare但尚未提交的事务发送到新Region重新执行。这部分的代码在`Region::replay_txn_for_recovery`函数中，该函数有两个重载实现，一个BaikalStore本地执行事务命令重放（用于非tail split场景），另一个是通过网络RPC发送事务命令给远程Region（用于tail split场景）。
 
+由于在事务重放过程中，事务在Old Region上修改的记录有一部分转移到了New Region，需要对Old Region上该事务影响的记录行数做更新。在分裂操作的OP_VALIDATE_AND_ADD_VERSION阶段如果事务尚未提交，则根据每个事务重放在New Region上返回的affected_rows，在Old Region的事务实例上减去该值，该逻辑代码参考`Region::validate_and_add_version`和`TransactionPool::update_txn_num_rows_after_split`两个函数。
 
-#### 
+#### 多语句事务中的局部操作回滚
+
+非自动提交的多语句事务中，某个DML语句可能执行失败，这并不影响事务的最终提交。但由于失败的语句可能修改了多个Region并在部分Region上执行成功了，如果直接发送StoreCommit命令给这些Region，会造成多个Region上的数据不一致。针对该问题的解决方案如下
+1. BaikalDB端在DML语句执行完成后，根据执行成功/失败来记录DML语句是否需要回滚，保存事务中所有需要回滚的语句的seq_id，后续对Region的请求中会附带所有需要回滚的语句的seq_id。
+2. BaikalStore上执行每个DML/Select操作之前，先检查是否有需要回滚的请求，如果有，则根据seq_id回滚到对应的checkpoint位置。如果当前语句是DML则设置新的checkpoint，用于后续可能的局部回滚。然后执行DML操作并返回结果给BaikalDB。
+
+下图显示了一个需要局部回滚的case（Region1 [-inf..k4) 表示region1的数据key的范围是负无穷到k4）
+
+![执行方案](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/local_rollback.png)
+
