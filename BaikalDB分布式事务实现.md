@@ -85,6 +85,12 @@ BaikalDB的连接实例上缓存了当前事务的所有已执行命令的执行
 
 ### BaikalStore端
 
+BaikalStore的每个Region包含一个TransactionPool实例，用于存放和管理当前Region上的事务实例。每个事务实例按序保存了该事务所有命令的执行计划（`Transaction::_cache_plan_map`）。
+由于每条操作都需要提交并应用到RAFT状态机中，我们可以按照每个事务操作对应一条RAFT日志的方式，但该方式由于多个事务的DML操作交叉执行会导致死锁。如下图所示
+
+![RAFT LOG中事务交叉执行导致死锁](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/raft_txn_deadlock.png)
+
+BaikalStore依赖RAFT的串行化机制和RocksDB TransactionDB内部的锁处理机制来进行锁冲突的判断和解决。针对上述死锁问题，提出将每条事务的DML操作打包在一个RAFT LOG中执行。每个事务仅提交两条RAFT LOG：第一条包含BEGIN...PREPARE的命令集合；第二条包含COMMIT命令。Prepare之前的命令首先在Leader上执行并缓存，确保无锁冲突，待收到BaikalDB发来的Prepare命令后，将缓存的所有命令打包提交到RAFT状态机。当RAFT LOG中的指令在Leader上执行时，同样利用了seq_id的特性保证按序执行，不重不丢。
 
 #### RAFT切主
 
