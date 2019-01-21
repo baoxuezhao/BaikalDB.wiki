@@ -90,11 +90,14 @@ BaikalStore的每个Region包含一个TransactionPool实例，用于存放和管
 
 ![RAFT LOG中事务交叉执行导致死锁](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/raft_txn_deadlock.png)
 
-BaikalStore依赖RAFT的串行化机制和RocksDB TransactionDB内部的锁处理机制来进行锁冲突的判断和解决。针对上述死锁问题，提出将每条事务的DML操作打包在一个RAFT LOG中执行。每个事务仅提交两条RAFT LOG：第一条包含BEGIN...PREPARE的命令集合；第二条包含COMMIT命令。Prepare之前的命令首先在Leader上执行并缓存，确保无锁冲突，待收到BaikalDB发来的Prepare命令后，将缓存的所有命令打包提交到RAFT状态机。当RAFT LOG中的指令在Leader上执行时，同样利用了seq_id的特性保证按序执行，不重不丢。
+BaikalStore依赖RAFT的串行化机制和RocksDB TransactionDB内部的锁处理机制来进行锁冲突的判断和解决。针对上述死锁问题，提出将每条事务的DML操作打包在一个RAFT LOG中执行。每个事务仅提交两条RAFT LOG：第一条包含BEGIN...PREPARE的命令集合；第二条包含COMMIT命令。Prepare之前的命令首先在Leader上执行并缓存，确保无锁冲突，待收到BaikalDB发来的Prepare命令后，将缓存的所有命令打包提交到RAFT状态机。当RAFT LOG中的指令在Leader上执行时，同样利用了seq_id的特性保证按序执行，不重不丢。最后COMMIT命令作为一条单独的RAFT LOG来执行。
 
 #### RAFT切主
 
+当RAFT发生Leadership Transfer时，如果此时事务已经执行了Prepare命令，则无需特殊处理。否则需要将Old Leader上的事务回滚，并在收到BaikalDB发送的下一条事务命令时，在New Leader上利用BaikalDB的重试机制补发缺失的命令，从头开始执行事务。
 
 #### Region分裂
+
+
 
 #### 
