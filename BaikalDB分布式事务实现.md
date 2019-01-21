@@ -110,7 +110,7 @@ BaikalStore依赖RAFT的串行化机制和RocksDB TransactionDB内部的锁处�
 1. BaikalDB端在DML语句执行完成后，根据执行成功/失败来记录DML语句是否需要回滚，保存事务中所有需要回滚的语句的seq_id，后续对Region的请求中会附带所有需要回滚的语句的seq_id。
 2. BaikalStore上执行每个DML/Select操作之前，先检查是否有需要回滚的请求，如果有，则根据seq_id回滚到对应的checkpoint位置。如果当前语句是DML则设置新的checkpoint，用于后续可能的局部回滚。然后执行DML操作并返回结果给BaikalDB。
 
-下图显示了一个需要局部回滚的case（Region1 [-inf..k4) 表示region1的数据key的范围是负无穷到k4）
+下图显示了一个需要局部回滚的case（Region1 [-inf..k4) 表示region1的数据key的范围是负无穷到k4）。seq_id=2的Insert (k1, k8)在Region上执行失败，需要在后续命令执行前先回滚到seq_id=2之前的状态。
 
 ![执行方案](https://github.com/baoxuezhao/BaikalDB/blob/master/docs/resources/local_rollback.png)
 
